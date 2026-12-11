@@ -20,6 +20,8 @@ release ships with limitations worth stating plainly.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-11
+
 The first release of `http`, an ergonomic HTTP/HTTPS client for the
 [XPhage](https://github.com/xphage-lang/XPhage) programming language,
 published by AeonCoreX-Lab. It wraps the standard library `net` module —
