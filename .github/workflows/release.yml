@@ -1,0 +1,198 @@
+# Release workflow for the `http` XPhage package.
+#
+# This package versions independently: its own VERSION file, its own
+# CHANGELOG.md, its own v<version> tags. Changelog-first flow (see
+# RELEASING.md): the release body is CHANGELOG.md's [Unreleased]
+# section, extracted by scripts/cut-release.sh. A preflight job
+# fails the run in seconds if [Unreleased] is empty or the tag does
+# not match VERSION / xpm.toml -- before any test or packaging.
+# After the Release is published, a final job runs cut-release.sh
+# bump and commits the emptied [Unreleased] back to the default
+# branch.
+#
+# Trigger: push a tag v<version> (matching VERSION), or run manually
+# with a tag input naming an existing tag (retry/repair path).
+#
+# This is a source package -- there is no per-platform binary -- so
+# the release asset is one platform-independent source archive
+# (http-<version>.tar.gz, via git archive of the tag) plus
+# SHA256SUMS. The test job still runs the suite against the latest
+# official XPhage release (checksum-verified by
+# scripts/fetch-xphage.sh) before anything is published.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  preflight:
+    name: Preflight (changelog + version)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          V="${TAG#v}"
+          FILE_V=$(cat VERSION)
+          if [ "$V" != "$FILE_V" ]; then
+            echo "::error::tag $TAG (version $V) does not match VERSION file ($FILE_V)"
+            exit 1
+          fi
+          # The tag must also match the manifest version consumers see.
+          if ! grep -q "^version = \"$V\"" xpm.toml; then
+            echo "::error::tag $TAG does not match [package] version in xpm.toml"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG (version $V)"
+      - name: Generate release notes from CHANGELOG.md
+        run: |
+          bash scripts/cut-release.sh notes '${{ steps.tag.outputs.tag }}' > CHANGELOG_NOTES.md
+          echo "--- release notes ---"
+          cat CHANGELOG_NOTES.md
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: CHANGELOG_NOTES.md
+          if-no-files-found: error
+
+  test:
+    name: Test against latest XPhage release
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Fetch the latest XPhage release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh x86_64-unknown-linux-gnu "$PWD/xphage-home"
+      - name: Run the package test suite
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
+          XPHAGE_BIN: ${{ github.workspace }}/xphage-home/bin/xphage
+        run: sh tests/run_tests.sh
+
+  archive:
+    name: Source archive + SHA256SUMS
+    needs: [preflight, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Build the source archive
+        run: |
+          version="${{ needs.preflight.outputs.version }}"
+          stage="http-$version"
+          git archive --format=tar.gz --prefix="$stage/" -o "$stage.tar.gz" HEAD
+          mkdir -p assets
+          mv "$stage.tar.gz" assets/
+          cd assets
+          sha256sum http-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          ls -lh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: assets/
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [preflight, archive]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: assets
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - name: Compose release notes
+        run: |
+          V="${{ needs.preflight.outputs.version }}"
+          {
+            echo "## http v$V"
+            echo ""
+            echo "A package for the [XPhage](https://github.com/xphage-lang/XPhage) programming language, published by AeonCoreX-Lab. Install with \`xpm add http\` once it is on the Spore registry, or download the source archive below and verify it against \`SHA256SUMS\`."
+            echo ""
+            echo "---"
+            echo ""
+            cat CHANGELOG_NOTES.md
+          } > RELEASE_NOTES.md
+          cat RELEASE_NOTES.md
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.preflight.outputs.tag }}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # Retry/repair path (workflow_dispatch on an existing
+            # tag): refresh assets and notes in place.
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --clobber assets/http-*.tar.gz assets/SHA256SUMS
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "http $TAG" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "http $TAG" \
+              --notes-file RELEASE_NOTES.md \
+              assets/http-*.tar.gz assets/SHA256SUMS
+          fi
+
+  # Moves CHANGELOG.md's [Unreleased] content under this release's
+  # version heading and leaves [Unreleased] empty again, then commits
+  # that back to the default branch. Runs after the release is
+  # published so a failure here never blocks the release itself. If
+  # the default branch has moved past the tag, the push is rejected
+  # (non-fast-forward) and fails loudly rather than guessing.
+  update-changelog:
+    name: Update CHANGELOG.md
+    needs: [preflight, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Update CHANGELOG.md for this release
+        run: |
+          TAG="${{ needs.preflight.outputs.tag }}"
+          bash scripts/cut-release.sh bump "$TAG"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "docs: move CHANGELOG.md [Unreleased] into $TAG"
+          git push origin "HEAD:${{ github.event.repository.default_branch }}"

@@ -1,0 +1,59 @@
+# CI for the `http` XPhage package.
+#
+# The package is XPhage source, so CI needs a compiler. It downloads
+# the LATEST official XPhage release archive for the runner's
+# platform from xphage-lang/XPhage (verified against that release's
+# SHA256SUMS by scripts/fetch-xphage.sh, fail-loud, no fallback) --
+# the compiler users actually have, not a from-source seed build.
+# Then it runs the package's own test suite (tests/run_tests.sh),
+# which also compiles the examples.
+#
+# Platforms: Linux x86_64 + ARM64, macOS arm64. Windows is not yet
+# covered (stated in CHANGELOG.md Known gaps). Runners are pinned
+# safe free labels only. Scripts are invoked via sh/bash so lost
+# executable bits cannot break CI.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: Linux x86_64
+            triple: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            label: Linux ARM64
+            triple: aarch64-unknown-linux-gnu
+          - os: macos-15
+            label: macOS arm64
+            triple: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch the latest XPhage release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
+      - name: Run the package test suite
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
+          XPHAGE_BIN: ${{ github.workspace }}/xphage-home/bin/xphage
+        run: sh tests/run_tests.sh
