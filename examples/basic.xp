@@ -1,0 +1,37 @@
+// http -- beginner example (single file, .xp)
+//
+// Everything in one file: link the package, make a request, print
+// what came back. This is the .xp on-ramp -- no layer separation to
+// think about yet. When a program grows, the same code splits into
+// .xh logic modules plus a .xp0 execution layer (see modular/).
+//
+// Usage: basic [url]      (default https://example.com/)
+
+~link "http"
+~link "os"
+
+pulse main() {
+    shadow url = "https://example.com/"
+    probe os_arg(1) {
+        diverge Option.Some(arg) -> { url = arg }
+        diverge Option.None -> { }
+    }
+    beam f"GET {url}"
+    probe xhttp_get(url) {
+        diverge Result.Ok(resp) -> {
+            beam f"status {resp.status} {xhttp_status_text(resp.status)}"
+            probe xhttp_response_content_type(resp) {
+                diverge Option.Some(ct) -> { beam f"content-type {ct}" }
+                diverge Option.None -> { beam "content-type (none sent)" }
+            }
+            atom body = resp.body
+            beam f"body {str_len(body)} bytes, first 120:"
+            shadow shown = str_len(body)
+            if shown > 120 { shown = 120 }
+            beam str_slice(body, 0, shown)
+        }
+        diverge Result.Err(e) -> {
+            beam f"request failed ({io_error_kind_name(e.kind)}): {e.message}"
+        }
+    }
+}

@@ -1,0 +1,97 @@
+// http / headers -- request header construction and response header
+// lookup (logic layer, .xh)
+//
+// Pure string logic, no I/O. Headers are carried the way the stdlib
+// `net` module carries them: a Vec<str> of "Name: value" lines for
+// requests, and the raw header block text on HttpResponse for
+// responses. Do not add Host, Content-Length or Connection lines
+// yourself -- the stdlib request builder adds those.
+
+~link "core"
+~link "string"
+~link "net"
+
+// An empty header list to build on.
+pulse xhttp_headers() -> Vec<str> {
+    atom headers: Vec<str> = spawn Vec<str> { }
+    return headers
+}
+
+// One "Name: value" header line, with surrounding space trimmed.
+pulse xhttp_header_line(name: str, value: str) -> str {
+    return str_trim(name) + ": " + str_trim(value)
+}
+
+// A copy of `headers` with one more line appended. The original list
+// is unchanged (the language's value semantics), so a shared base
+// list can be extended per request:
+//
+//     atom base = xhttp_add_header(xhttp_headers(), "Accept", "application/json")
+//     atom authed = xhttp_add_header(base, "Authorization", "Bearer ...")
+pulse xhttp_add_header(headers: ref Vec<str>, name: str, value: str) -> Vec<str> {
+    shadow out: Vec<str> = spawn Vec<str> { }
+    shadow i = 0
+    while i < headers.len() {
+        out.push(headers.get(i))
+        i += 1
+    }
+    out.push(xhttp_header_line(name, value))
+    return out
+}
+
+pulse xhttp_json_content_type() -> str { return "Content-Type: application/json" }
+pulse xhttp_accept_json() -> str { return "Accept: application/json" }
+
+// "Authorization: Bearer <token>".
+pulse xhttp_bearer_header(token: str) -> str {
+    return "Authorization: Bearer " + str_trim(token)
+}
+
+// Standard base64 (RFC 4648, with padding) of the text's bytes.
+// Exposed because building an Authorization header needs it and the
+// stdlib has no base64 yet.
+pulse xhttp_base64_encode(s: str) -> str {
+    atom alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    shadow out = ""
+    shadow i = 0
+    while i < s.len() {
+        atom b0 = cast(s.byte_at(i), int)
+        shadow b1 = 0
+        shadow b2 = 0
+        shadow have1 = false
+        shadow have2 = false
+        if i + 1 < s.len() { b1 = cast(s.byte_at(i + 1), int); have1 = true }
+        if i + 2 < s.len() { b2 = cast(s.byte_at(i + 2), int); have2 = true }
+        atom n = b0 * 65536 + b1 * 256 + b2
+        out = out + alphabet.slice(n / 262144, n / 262144 + 1)
+        out = out + alphabet.slice((n / 4096) % 64, (n / 4096) % 64 + 1)
+        if have1 {
+            out = out + alphabet.slice((n / 64) % 64, (n / 64) % 64 + 1)
+        } else {
+            out = out + "="
+        }
+        if have2 {
+            out = out + alphabet.slice(n % 64, n % 64 + 1)
+        } else {
+            out = out + "="
+        }
+        i += 3
+    }
+    return out
+}
+
+// "Authorization: Basic base64(user:password)".
+pulse xhttp_basic_auth_header(user: str, password: str) -> str {
+    return "Authorization: Basic " + xhttp_base64_encode(user + ":" + password)
+}
+
+// Case-insensitive lookup of a response header by name; None when
+// absent. First occurrence wins (the stdlib http_header contract).
+pulse xhttp_response_header(resp: HttpResponse, name: str) -> Option<str> {
+    return http_header(resp.headers, name)
+}
+
+// The response Content-Type, when the server sent one.
+pulse xhttp_response_content_type(resp: HttpResponse) -> Option<str> {
+    return http_header(resp.headers, "content-type")
+}

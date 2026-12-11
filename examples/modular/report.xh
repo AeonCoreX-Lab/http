@@ -1,0 +1,31 @@
+// http modular example -- logic layer (.xh)
+//
+// Pure logic only: formatting and decisions, no I/O and no entry
+// point. The execution layer (main.xp0) calls these pulses; this
+// file never runs anything by itself. That separation is the point
+// of the tri-modular architecture: logic like this can be tested
+// with canned values, without a network or a program around it.
+
+~link "http"
+
+// One-line summary of a response, e.g. "200 OK (512 bytes)".
+pulse report_summary(resp: HttpResponse) -> str {
+    atom body = resp.body
+    return f"{resp.status} {xhttp_status_text(resp.status)} ({str_len(body)} bytes)"
+}
+
+// What a human should be told about a parsed URL.
+pulse report_url(u: XHttpUrl) -> str {
+    shadow transport = "plain HTTP"
+    if u.secure { transport = "HTTPS (TLS, verified)" }
+    return f"{u.host}:{u.port} over {transport}, target {xhttp_url_target(u)}"
+}
+
+// A verdict line for a status code.
+pulse report_verdict(status: int) -> str {
+    if xhttp_status_is_success(status) { return "success" }
+    if xhttp_status_is_redirect(status) { return "redirect (not followed automatically)" }
+    if xhttp_status_is_client_error(status) { return "client error -- check the request" }
+    if xhttp_status_is_server_error(status) { return "server error -- retry later" }
+    return "unusual status"
+}

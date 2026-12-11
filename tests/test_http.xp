@@ -1,0 +1,248 @@
+// http tests -- value-checked. The pure-logic half (URL parsing,
+// encoding, headers, status, JSON body parsing) always runs. The
+// loopback half runs when XHTTP_TEST_BASE is set (tests/run_tests.sh
+// starts tests/echo_server.py on 127.0.0.1 and sets it); without it
+// the loopback checks report SKIP and do not count as failures, so
+// this file also passes fully offline. Exit code is 0 only when
+// every check that ran passed.
+
+~link "http"
+~link "os"
+
+forge Checks {
+    passed: int
+    failed: int
+}
+
+pulse check(c: mut_ref Checks, name: str, ok: bool) {
+    if ok {
+        c.passed += 1
+        beam f"ok   {name}"
+    } else {
+        c.failed += 1
+        beam f"FAIL {name}"
+    }
+}
+
+pulse check_url(c: mut_ref Checks, name: str, url: str,
+                scheme: str, host: str, port: int, path: str, query: str) {
+    probe xhttp_parse_url(url) {
+        diverge Result.Ok(u) -> {
+            check(c, name, u.scheme == scheme && u.host == host && u.port == port
+                && u.path == path && u.query == query)
+        }
+        diverge Result.Err(e) -> { check(c, name, false) }
+    }
+}
+
+pulse check_bad_url(c: mut_ref Checks, name: str, url: str) {
+    probe xhttp_parse_url(url) {
+        diverge Result.Ok(u) -> { check(c, name, false) }
+        diverge Result.Err(e) -> { check(c, name, e.kind == IO_ERR_INVALID_INPUT) }
+    }
+}
+
+pulse main() -> int {
+    shadow c: Checks = spawn Checks { passed: 0, failed: 0 }
+
+    // ---- URL parsing
+    check_url(c, "parse https with path+query+fragment",
+        "https://example.com/a/b?x=1&y=2#frag", "https", "example.com", 443, "/a/b", "x=1&y=2")
+    check_url(c, "parse http bare host defaults",
+        "http://example.com", "http", "example.com", 80, "/", "")
+    check_url(c, "parse explicit port and query-only tail",
+        "http://127.0.0.1:8080?ping=1", "http", "127.0.0.1", 8080, "/", "ping=1")
+    check_url(c, "parse bracketed IPv6",
+        "http://[::1]:8080/x", "http", "::1", 8080, "/x", "")
+    check_bad_url(c, "reject missing scheme", "example.com/no-scheme")
+    check_bad_url(c, "reject non-http scheme", "ftp://example.com/")
+    check_bad_url(c, "reject userinfo", "http://user@example.com/")
+    check_bad_url(c, "reject empty host", "http:///path")
+    check_bad_url(c, "reject port 0", "http://example.com:0/")
+    check_bad_url(c, "reject port 70000", "http://example.com:70000/")
+    check_bad_url(c, "reject non-numeric port", "http://example.com:http/")
+    check_bad_url(c, "reject space in URL", "http://example.com/a b")
+    probe xhttp_parse_url("https://example.com/a?x=1") {
+        diverge Result.Ok(u) -> {
+            check(c, "url target and round-trip",
+                xhttp_url_target(u) == "/a?x=1"
+                && xhttp_url_to_string(u) == "https://example.com:443/a?x=1"
+                && u.secure)
+        }
+        diverge Result.Err(e) -> { check(c, "url target and round-trip", false) }
+    }
+
+    // ---- encoding
+    check(c, "percent-encode reserved bytes",
+        xhttp_percent_encode("a b&c=d/e~f") == "a%20b%26c%3Dd%2Fe~f")
+    check(c, "percent-encode leaves unreserved alone",
+        xhttp_percent_encode("Az09-._~") == "Az09-._~")
+    shadow pairs: Vec<str> = spawn Vec<str> { }
+    pairs.push("q=hello world"); pairs.push("page=2"); pairs.push("flag")
+    check(c, "build query encodes both sides",
+        xhttp_build_query(pairs) == "q=hello%20world&page=2&flag")
+
+    // ---- headers
+    atom base = xhttp_add_header(xhttp_headers(), "Accept", "application/json")
+    atom authed = xhttp_add_header(base, "Authorization", "Bearer token123")
+    check(c, "add_header copies, original unchanged",
+        base.len() == 1 && authed.len() == 2
+        && authed.get(0) == "Accept: application/json"
+        && authed.get(1) == "Authorization: Bearer token123")
+    check(c, "bearer header line", xhttp_bearer_header(" abc ") == "Authorization: Bearer abc")
+    check(c, "base64 vectors",
+        xhttp_base64_encode("") == "" && xhttp_base64_encode("f") == "Zg=="
+        && xhttp_base64_encode("fo") == "Zm8=" && xhttp_base64_encode("foo") == "Zm9v"
+        && xhttp_base64_encode("foobar") == "Zm9vYmFy")
+    check(c, "basic auth header",
+        xhttp_basic_auth_header("user", "pass") == "Authorization: Basic dXNlcjpwYXNz")
+    atom canned = spawn HttpResponse {
+        status: 200,
+        headers: "Content-Type: application/json\r\nX-Test: yes",
+        body: "{\"ok\":true}"
+    }
+    probe xhttp_response_content_type(canned) {
+        diverge Option.Some(v) -> { check(c, "response content-type lookup", v == "application/json") }
+        diverge Option.None -> { check(c, "response content-type lookup", false) }
+    }
+    probe xhttp_response_header(canned, "x-TEST") {
+        diverge Option.Some(v) -> { check(c, "response header lookup is case-insensitive", v == "yes") }
+        diverge Option.None -> { check(c, "response header lookup is case-insensitive", false) }
+    }
+    probe xhttp_response_header(canned, "x-absent") {
+        diverge Option.Some(v) -> { check(c, "absent response header is None", false) }
+        diverge Option.None -> { check(c, "absent response header is None", true) }
+    }
+
+    // ---- status
+    check(c, "status classes",
+        xhttp_status_class(100) == 1 && xhttp_status_class(204) == 2
+        && xhttp_status_class(301) == 3 && xhttp_status_class(404) == 4
+        && xhttp_status_class(503) == 5 && xhttp_status_class(99) == 0
+        && xhttp_status_class(600) == 0)
+    check(c, "status predicates",
+        xhttp_status_is_success(200) && !xhttp_status_is_success(302)
+        && xhttp_status_is_redirect(308) && xhttp_status_is_error(404)
+        && xhttp_status_is_error(500) && !xhttp_status_is_error(200))
+    check(c, "status text",
+        xhttp_status_text(200) == "OK" && xhttp_status_text(404) == "Not Found"
+        && xhttp_status_text(429) == "Too Many Requests"
+        && xhttp_status_text(599) == "Status")
+    probe xhttp_ensure_success(canned) {
+        diverge Result.Ok(r) -> { check(c, "ensure_success passes 2xx", r.status == 200) }
+        diverge Result.Err(e) -> { check(c, "ensure_success passes 2xx", false) }
+    }
+    atom missing = spawn HttpResponse { status: 404, headers: "", body: "nope" }
+    probe xhttp_ensure_success(missing) {
+        diverge Result.Ok(r) -> { check(c, "ensure_success rejects 404", false) }
+        diverge Result.Err(e) -> {
+            check(c, "ensure_success rejects 404", e.message == "HTTP 404 Not Found")
+        }
+    }
+
+    // ---- JSON bodies (pure)
+    probe xhttp_response_json(canned) {
+        diverge Result.Ok(v) -> {
+            probe json_get(v, "ok") {
+                diverge Option.Some(flag) -> {
+                    probe json_as_bool(flag) {
+                        diverge Option.Some(b) -> { check(c, "response_json parses body", b) }
+                        diverge Option.None -> { check(c, "response_json parses body", false) }
+                    }
+                }
+                diverge Option.None -> { check(c, "response_json parses body", false) }
+            }
+        }
+        diverge Result.Err(e) -> { check(c, "response_json parses body", false) }
+    }
+    atom not_json = spawn HttpResponse { status: 200, headers: "", body: "not json" }
+    probe xhttp_response_json(not_json) {
+        diverge Result.Ok(v) -> { check(c, "response_json rejects malformed body", false) }
+        diverge Result.Err(e) -> {
+            check(c, "response_json rejects malformed body", e.kind == IO_ERR_INVALID_INPUT)
+        }
+    }
+
+    // ---- request validation that must not touch the network
+    probe xhttp_request("FETCH", "http://127.0.0.1:1/", xhttp_headers(), "") {
+        diverge Result.Ok(r) -> { check(c, "unsupported method is Err before connecting", false) }
+        diverge Result.Err(e) -> {
+            check(c, "unsupported method is Err before connecting",
+                e.kind == IO_ERR_INVALID_INPUT)
+        }
+    }
+    probe xhttp_get("not-a-url") {
+        diverge Result.Ok(r) -> { check(c, "bad URL is Err before connecting", false) }
+        diverge Result.Err(e) -> {
+            check(c, "bad URL is Err before connecting", e.kind == IO_ERR_INVALID_INPUT)
+        }
+    }
+
+    // ---- loopback (only when run_tests.sh provides a server)
+    probe os_env_get("XHTTP_TEST_BASE") {
+        diverge Option.None -> {
+            beam "skip loopback checks (XHTTP_TEST_BASE not set; run tests/run_tests.sh)"
+        }
+        diverge Option.Some(base_url) -> {
+            probe xhttp_get_text(base_url + "/hello") {
+                diverge Result.Ok(body) -> { check(c, "loopback GET text", body == "hello from loopback") }
+                diverge Result.Err(e) -> { check(c, "loopback GET text", false) }
+            }
+            probe xhttp_get_json(base_url + "/json") {
+                diverge Result.Ok(v) -> {
+                    probe json_get(v, "msg") {
+                        diverge Option.Some(m) -> {
+                            probe json_as_string(m) {
+                                diverge Option.Some(s) -> { check(c, "loopback GET json", s == "loopback") }
+                                diverge Option.None -> { check(c, "loopback GET json", false) }
+                            }
+                        }
+                        diverge Option.None -> { check(c, "loopback GET json", false) }
+                    }
+                }
+                diverge Result.Err(e) -> { check(c, "loopback GET json", false) }
+            }
+            probe xhttp_post_json(base_url + "/echo", "{\"n\":41}") {
+                diverge Result.Ok(resp) -> {
+                    check(c, "loopback POST json echo",
+                        resp.status == 201 && resp.body == "{\"n\":41}")
+                    probe xhttp_response_header(resp, "x-echo") {
+                        diverge Option.Some(v) -> { check(c, "loopback echo header", v == "yes") }
+                        diverge Option.None -> { check(c, "loopback echo header", false) }
+                    }
+                }
+                diverge Result.Err(e) -> {
+                    check(c, "loopback POST json echo", false)
+                    check(c, "loopback echo header", false)
+                }
+            }
+            probe xhttp_get(base_url + "/missing") {
+                diverge Result.Ok(resp) -> {
+                    check(c, "loopback 404 is Ok with status", resp.status == 404)
+                }
+                diverge Result.Err(e) -> { check(c, "loopback 404 is Ok with status", false) }
+            }
+            probe xhttp_get_text(base_url + "/missing") {
+                diverge Result.Ok(body) -> { check(c, "loopback get_text rejects 404", false) }
+                diverge Result.Err(e) -> {
+                    check(c, "loopback get_text rejects 404",
+                        e.message == "HTTP 404 Not Found")
+                }
+            }
+            shadow hdrs = xhttp_add_header(xhttp_headers(), "X-Test", "loopback")
+            probe xhttp_get_headers(base_url + "/headers", hdrs) {
+                diverge Result.Ok(resp) -> {
+                    check(c, "loopback custom request header arrives",
+                        resp.status == 200 && resp.body == "loopback")
+                }
+                diverge Result.Err(e) -> {
+                    check(c, "loopback custom request header arrives", false)
+                }
+            }
+        }
+    }
+
+    beam f"http tests: {c.passed} passed, {c.failed} failed"
+    if c.failed > 0 { return 1 }
+    return 0
+}

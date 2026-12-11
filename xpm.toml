@@ -1,0 +1,22 @@
+[package]
+name = "http"
+version = "0.1.0"
+description = "Ergonomic HTTP/HTTPS client for XPhage: full-URL get/post/json, headers, status helpers and URL parsing over the stdlib net module"
+authors = ["AeonCoreX"]
+license = "AGPL-3.0"
+edition = "2025"
+repository = "https://github.com/AeonCoreX-Lab/http"
+homepage = "https://github.com/AeonCoreX-Lab/http"
+keywords = ["http", "https", "client", "json", "networking"]
+publisher = "AeonCoreX-Lab"
+xphage_min = "0.1.0"
+
+[lib]
+path = "src/lib.xh"
+
+[docs]
+path = "docs/"
+pages = [
+    { title = "Getting Started", file = "getting-started.md", order = 1 },
+    { title = "API Reference", file = "api.md", order = 2 },
+]

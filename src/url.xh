@@ -1,0 +1,198 @@
+// http / url -- URL parsing and query encoding (logic layer, .xh)
+//
+// Part of the `http` package. This file is pure logic: it parses and
+// builds strings and never touches a socket, so it can be tested
+// without a network. The client pulses that do perform I/O live in
+// lib.xh.
+//
+// Naming: every public pulse in this package is prefixed `xhttp_`.
+// The obvious `httpx_` prefix is already taken by the standard
+// library's `net` module, where `httpx_*` names its private helpers
+// (httpx_hex_val, httpx_decode_chunked, ...), and plain `http_*`
+// is the stdlib's own public surface (http_get, http_post, ...).
+// `xhttp_` collides with neither.
+
+~link "core"
+~link "io"
+~link "string"
+
+// A parsed absolute http/https URL. `path` always starts with "/"
+// ("/" when the URL has no path); `query` is the raw text after '?'
+// ("" when absent, without the '?'); `port` is the explicit port or
+// the scheme default (80 / 443); `secure` is true for https.
+forge XHttpUrl {
+    scheme: str
+    host: str
+    port: int
+    path: str
+    query: str
+    secure: bool
+}
+
+pulse xhttpx_err(message: str) -> IoError {
+    return io_error(IO_ERR_INVALID_INPUT, message)
+}
+
+// Parses an absolute "http://..." or "https://..." URL.
+//
+// Supported: hostnames, IPv4, bracketed IPv6 ("http://[::1]:8080/x"),
+// an explicit port, a path, a query string, and a "#fragment" (which
+// is stripped -- fragments are never sent to a server).
+// Not supported, each an Err(invalid_input) rather than a guess:
+// a missing or non-http(s) scheme, userinfo ("http://user@host/"),
+// an empty host, spaces, and a port outside 1-65535.
+pulse xhttp_parse_url(url: str) -> Result<XHttpUrl, IoError> {
+    shadow rest = str_trim(url)
+    shadow scheme = ""
+    shadow secure = false
+    if str_starts_with(rest, "https://") {
+        scheme = "https"
+        secure = true
+        rest = rest.slice(8, rest.len())
+    } elif str_starts_with(rest, "http://") {
+        scheme = "http"
+        rest = rest.slice(7, rest.len())
+    } else {
+        return Result.Err(xhttpx_err(f"xhttp_parse_url: URL must start with http:// or https:// : {url}"))
+    }
+    if str_contains(rest, " ") {
+        return Result.Err(xhttpx_err(f"xhttp_parse_url: URL contains a space: {url}"))
+    }
+    // Strip the fragment.
+    atom hash = str_find(rest, "#")
+    if hash >= 0 { rest = rest.slice(0, hash) }
+    // Split authority from path/query at the first '/' or '?'.
+    shadow auth_end = rest.len()
+    atom slash = str_find(rest, "/")
+    if slash >= 0 && slash < auth_end { auth_end = slash }
+    atom qmark = str_find(rest, "?")
+    if qmark >= 0 && qmark < auth_end { auth_end = qmark }
+    atom authority = rest.slice(0, auth_end)
+    shadow tail = rest.slice(auth_end, rest.len())
+    if authority == "" {
+        return Result.Err(xhttpx_err(f"xhttp_parse_url: URL has no host: {url}"))
+    }
+    if str_contains(authority, "@") {
+        return Result.Err(xhttpx_err("xhttp_parse_url: userinfo in URLs is not supported; use an Authorization header"))
+    }
+    // Split host and port. Bracketed IPv6 keeps its colons inside [].
+    shadow host = authority
+    shadow port_text = ""
+    if str_starts_with(authority, "[") {
+        atom close = str_find(authority, "]")
+        if close < 0 {
+            return Result.Err(xhttpx_err(f"xhttp_parse_url: unterminated IPv6 host: {url}"))
+        }
+        host = authority.slice(1, close)
+        if close + 1 < authority.len() {
+            if authority.byte_at(close + 1) != 58u8 {
+                return Result.Err(xhttpx_err(f"xhttp_parse_url: expected :port after IPv6 host: {url}"))
+            }
+            port_text = authority.slice(close + 2, authority.len())
+        }
+    } else {
+        atom colon = str_find(authority, ":")
+        if colon >= 0 {
+            host = authority.slice(0, colon)
+            port_text = authority.slice(colon + 1, authority.len())
+        }
+    }
+    if host == "" {
+        return Result.Err(xhttpx_err(f"xhttp_parse_url: URL has no host: {url}"))
+    }
+    shadow port = 80
+    if secure { port = 443 }
+    if port_text != "" {
+        probe str_parse_int(port_text) {
+            diverge Result.Ok(n) -> { port = n }
+            diverge Result.Err(e) -> {
+                return Result.Err(xhttpx_err(f"xhttp_parse_url: bad port '{port_text}' in URL: {url}"))
+            }
+        }
+        if port < 1 || port > 65535 {
+            return Result.Err(xhttpx_err(f"xhttp_parse_url: port {port} is outside 1-65535"))
+        }
+    }
+    // Split the tail into path and query.
+    shadow path = "/"
+    shadow query = ""
+    if tail != "" {
+        atom q = str_find(tail, "?")
+        if q >= 0 {
+            query = tail.slice(q + 1, tail.len())
+            if q > 0 { path = tail.slice(0, q) }
+        } else {
+            path = tail
+        }
+    }
+    return Result.Ok(spawn XHttpUrl {
+        scheme: scheme, host: host, port: port,
+        path: path, query: query, secure: secure
+    })
+}
+
+// The request target for the request line: path plus "?query" when a
+// query is present.
+pulse xhttp_url_target(u: XHttpUrl) -> str {
+    if u.query == "" { return u.path }
+    return u.path + "?" + u.query
+}
+
+// Rebuilds the URL text. The port is always written explicitly and
+// an IPv6 host is bracketed again, so parse -> to_string is stable
+// (modulo the explicit default port).
+pulse xhttp_url_to_string(u: XHttpUrl) -> str {
+    shadow host = u.host
+    if str_contains(host, ":") { host = "[" + host + "]" }
+    return f"{u.scheme}://{host}:{u.port}{xhttp_url_target(u)}"
+}
+
+// Percent-encodes one URL component (a query name/value or a path
+// segment). Unreserved bytes [A-Za-z0-9-._~] pass through; every
+// other byte becomes %XX with uppercase hex. Encoding is bytewise,
+// so non-ASCII text is encoded as its UTF-8 bytes.
+pulse xhttp_percent_encode(s: str) -> str {
+    atom hex = "0123456789ABCDEF"
+    shadow out = ""
+    shadow i = 0
+    while i < s.len() {
+        atom b = cast(s.byte_at(i), int)
+        atom unreserved: bool = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126
+        if unreserved {
+            out = out + s.slice(i, i + 1)
+        } else {
+            out = out + "%" + hex.slice(b / 16, b / 16 + 1) + hex.slice(b % 16, b % 16 + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
+// One encoded "name=value" query pair.
+pulse xhttp_query_pair(name: str, value: str) -> str {
+    return xhttp_percent_encode(name) + "=" + xhttp_percent_encode(value)
+}
+
+// Builds a query string from raw "name=value" pairs, encoding both
+// sides of each pair (a pair without '=' becomes a bare encoded
+// name). Join the result onto a URL with "?" yourself, or pass a URL
+// that already carries it.
+pulse xhttp_build_query(pairs: ref Vec<str>) -> str {
+    shadow out = ""
+    shadow i = 0
+    while i < pairs.len() {
+        atom pair = pairs.get(i)
+        atom eq = str_find(pair, "=")
+        shadow encoded = ""
+        if eq >= 0 {
+            encoded = xhttp_query_pair(pair.slice(0, eq), pair.slice(eq + 1, pair.len()))
+        } else {
+            encoded = xhttp_percent_encode(pair)
+        }
+        if i > 0 { out = out + "&" }
+        out = out + encoded
+        i += 1
+    }
+    return out
+}

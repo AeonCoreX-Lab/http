@@ -1,0 +1,31 @@
+// http modular example -- execution layer (.xp0)
+//
+// Only execution lives here: the entry point and the I/O. All the
+// formatting decisions are pulses in report.xh (logic layer), and
+// the HTTP client itself is the package's src/*.xh logic modules.
+// Compile the layers together:
+//
+//     xphage <stdlib...> src/url.xh src/headers.xh src/status.xh \
+//         src/lib.xh examples/modular/report.xh examples/modular/main.xp0
+//
+// (tests/run_tests.sh does exactly this. A consumer project instead
+// just writes ~link "http" and lets XPM stage the files.)
+//
+// This example runs offline: it parses URLs and summarises canned
+// responses. Swap the canned response for xhttp_get(url) to go live
+// -- the report pulses do not change.
+
+~link "http"
+
+pulse main() {
+    probe xhttp_parse_url("https://api.example.com:8443/v1/users?page=2") {
+        diverge Result.Ok(u) -> { beam report_url(u) }
+        diverge Result.Err(e) -> { beam f"bad URL: {e.message}" }
+    }
+    atom ok = spawn HttpResponse {
+        status: 200, headers: "Content-Type: application/json", body: "{\"users\":[]}"
+    }
+    beam f"{report_summary(ok)} -- {report_verdict(ok.status)}"
+    atom gone = spawn HttpResponse { status: 404, headers: "", body: "nope" }
+    beam f"{report_summary(gone)} -- {report_verdict(gone.status)}"
+}

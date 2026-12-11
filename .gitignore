@@ -1,0 +1,10 @@
+target/
+a.out
+a.out_gen.cpp
+*.tar.gz
+*.zip
+SHA256SUMS
+CHANGELOG_NOTES.md
+RELEASE_NOTES.md
+xphage-home/
+__pycache__/

@@ -1,0 +1,164 @@
+// http -- an ergonomic HTTP/HTTPS client for XPhage
+//
+//     ~link "http"
+//
+// The stdlib `net` module already does the hard parts (sockets, TLS
+// with certificate verification on by default, chunked decoding).
+// What it asks of every caller is plumbing: split a URL into
+// host/port/path by hand, build a Vec<str> of header lines, remember
+// which of http_request_full / https_request_full matches the scheme.
+// This package is that plumbing, done once:
+//
+//     probe xhttp_get("https://example.com/") {
+//         diverge Result.Ok(resp) -> { beam f"{resp.status} {resp.body}" }
+//         diverge Result.Err(e) -> { beam f"failed: {e.message}" }
+//     }
+//
+// Layout (tri-modular logic layer): this file is the client surface
+// and is merged last; the pure-logic modules beside it are
+//   url.xh      -- XHttpUrl, xhttp_parse_url, percent/query encoding
+//   headers.xh  -- header construction, base64, response lookup
+//   status.xh   -- status classification, xhttp_ensure_success
+// XPM merges every src/*.xh of a package, so consumers get all of it
+// from the single ~link "http" above.
+//
+// Naming: public pulses are prefixed `xhttp_`. `httpx_` is already
+// the stdlib net module's private-helper prefix and `http_` is its
+// public surface, so neither was free to use; see url.xh.
+//
+// Contracts inherited from the stdlib, unchanged:
+//   * Blocking I/O. No async, no threads; a request blocks the
+//     program until it completes, fails, or the socket errors.
+//   * Any HTTP status is Ok -- a 404 is a successful exchange.
+//     xhttp_get_text / xhttp_get_json are the deliberate exception:
+//     they require 2xx (see below).
+//   * Transport and parse failures are Err(IoError) with the stdlib
+//     kind table (connection_refused, host_not_found, tls_error...).
+//   * Bodies are `str`, so a payload is truncated at the first NUL
+//     byte. Binary bodies wait for a bytes type in the language.
+//   * HTTPS verifies certificates against the system CAs. There is
+//     intentionally no insecure switch in this package; drop to the
+//     stdlib https_request_insecure if you truly need one locally.
+//   * No redirect following, cookies, connection reuse or streaming
+//     in v0.1.0: one request, one response, Connection: close.
+
+~link "core"
+~link "io"
+~link "string"
+~link "net"
+~link "json"
+
+// The one pulse everything else is built on: any supported method
+// (GET POST PUT DELETE PATCH HEAD OPTIONS, case-insensitive), a full
+// URL, extra "Name: value" header lines (see headers.xh; do not add
+// Host / Content-Length / Connection), and a request body ("" for
+// none). Dispatches to HTTP or HTTPS by the URL scheme.
+pulse xhttp_request(method: str, url: str, headers: Vec<str>, body: str) -> Result<HttpResponse, IoError> {
+    probe xhttp_parse_url(url) {
+        diverge Result.Err(e) -> { return Result.Err(e) }
+        diverge Result.Ok(u) -> {
+            atom m = str_upper(str_trim(method))
+            if u.secure {
+                return https_request_full(u.host, u.port, m, xhttp_url_target(u), headers, body)
+            }
+            return http_request_full(u.host, u.port, m, xhttp_url_target(u), headers, body)
+        }
+    }
+    return Result.Err(io_error(IO_ERR_OTHER, "unreachable"))
+}
+
+pulse xhttp_get(url: str) -> Result<HttpResponse, IoError> {
+    return xhttp_request("GET", url, xhttp_headers(), "")
+}
+
+pulse xhttp_get_headers(url: str, headers: Vec<str>) -> Result<HttpResponse, IoError> {
+    return xhttp_request("GET", url, headers, "")
+}
+
+pulse xhttp_head(url: str) -> Result<HttpResponse, IoError> {
+    return xhttp_request("HEAD", url, xhttp_headers(), "")
+}
+
+pulse xhttp_delete(url: str) -> Result<HttpResponse, IoError> {
+    return xhttp_request("DELETE", url, xhttp_headers(), "")
+}
+
+pulse xhttpx_body_headers(content_type: str) -> Vec<str> {
+    shadow headers = xhttp_headers()
+    if content_type != "" { headers = xhttp_add_header(headers, "Content-Type", content_type) }
+    return headers
+}
+
+// POST/PUT/PATCH with a body and its Content-Type ("" sends none).
+pulse xhttp_post(url: str, body: str, content_type: str) -> Result<HttpResponse, IoError> {
+    return xhttp_request("POST", url, xhttpx_body_headers(content_type), body)
+}
+
+pulse xhttp_put(url: str, body: str, content_type: str) -> Result<HttpResponse, IoError> {
+    return xhttp_request("PUT", url, xhttpx_body_headers(content_type), body)
+}
+
+pulse xhttp_patch(url: str, body: str, content_type: str) -> Result<HttpResponse, IoError> {
+    return xhttp_request("PATCH", url, xhttpx_body_headers(content_type), body)
+}
+
+// GET and return just the body -- but only on a 2xx status. A
+// non-2xx response is Err(other) naming the status, unlike the
+// stdlib http_get which returns the body whatever the status. Use
+// xhttp_get when you need the status or an error page's body.
+pulse xhttp_get_text(url: str) -> Result<str, IoError> {
+    probe xhttp_get(url) {
+        diverge Result.Err(e) -> { return Result.Err(e) }
+        diverge Result.Ok(resp) -> {
+            probe xhttp_ensure_success(resp) {
+                diverge Result.Ok(ok) -> { return Result.Ok(ok.body) }
+                diverge Result.Err(e) -> { return Result.Err(e) }
+            }
+        }
+    }
+    return Result.Err(io_error(IO_ERR_OTHER, "unreachable"))
+}
+
+// Parses a response body as JSON, whatever the status. A malformed
+// body is Err(invalid_input) carrying the JSON parser's message and
+// position.
+pulse xhttp_response_json(resp: HttpResponse) -> Result<Json, IoError> {
+    probe json_parse(resp.body) {
+        diverge Result.Ok(value) -> { return Result.Ok(value) }
+        diverge Result.Err(e) -> {
+            return Result.Err(io_error(IO_ERR_INVALID_INPUT,
+                f"response body is not valid JSON: {e.message} at position {e.position}"))
+        }
+    }
+    return Result.Err(io_error(IO_ERR_OTHER, "unreachable"))
+}
+
+// GET a JSON document: requires 2xx (like xhttp_get_text), then
+// parses the body with the stdlib json module.
+pulse xhttp_get_json(url: str) -> Result<Json, IoError> {
+    probe xhttp_get(url) {
+        diverge Result.Err(e) -> { return Result.Err(e) }
+        diverge Result.Ok(resp) -> {
+            probe xhttp_ensure_success(resp) {
+                diverge Result.Ok(ok) -> { return xhttp_response_json(ok) }
+                diverge Result.Err(e) -> { return Result.Err(e) }
+            }
+        }
+    }
+    return Result.Err(io_error(IO_ERR_OTHER, "unreachable"))
+}
+
+// POST a JSON document given as text. Sends Content-Type and Accept
+// of application/json. The response is returned unexamined (any
+// status is Ok); pair with xhttp_response_json / xhttp_ensure_success.
+pulse xhttp_post_json(url: str, json_body: str) -> Result<HttpResponse, IoError> {
+    shadow headers = xhttp_headers()
+    headers = xhttp_add_header(headers, "Content-Type", "application/json")
+    headers = xhttp_add_header(headers, "Accept", "application/json")
+    return xhttp_request("POST", url, headers, json_body)
+}
+
+// POST a stdlib Json value, serialised for you.
+pulse xhttp_post_json_value(url: str, value: ref Json) -> Result<HttpResponse, IoError> {
+    return xhttp_post_json(url, json_stringify(value))
+}
