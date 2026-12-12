@@ -8,6 +8,7 @@
 
 ~link "core"
 ~link "io"
+~link "task"
 ~link "net"
 
 // The status class: 1 for 1xx ... 5 for 5xx, 0 for anything outside

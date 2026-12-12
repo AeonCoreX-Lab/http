@@ -9,6 +9,7 @@
 
 ~link "core"
 ~link "string"
+~link "task"
 ~link "net"
 
 // An empty header list to build on.

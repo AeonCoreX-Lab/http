@@ -26,6 +26,8 @@ release ships with limitations worth stating plainly.
   verified with the current XPhage 0.1.1 compiler.
 - CI and release workflows now use the official
   `xphage-lang/setup-xphage@v1` GitHub Action.
+- Fixed consumer compilation with XPhage 0.1.1: the `task`
+  module is linked before `net` in every module that uses it.
 - This release is published to Spore with an Ed25519 signature
   (signed publish); consumers verify it before download.
 
