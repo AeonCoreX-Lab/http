@@ -33,7 +33,7 @@ The release workflow (`.github/workflows/release.yml`) then:
    `scripts/cut-release.sh` (empty `[Unreleased]` fails here, in seconds).
 2. **Test** — the suite runs against the latest official XPhage release
    archive, downloaded from `xphage-lang/XPhage` and verified against its
-   `SHA256SUMS` by `scripts/fetch-xphage.sh` (fail-loud, no fallback).
+   `SHA256SUMS` by `the official xphage-lang/setup-xphage@v1 action` (fail-loud, no fallback).
 3. **Archive** — a platform-independent source archive
    `http-<version>.tar.gz` (this is a source package; there is no binary
    to build per platform) plus `SHA256SUMS`.

@@ -20,6 +20,16 @@ release ships with limitations worth stating plainly.
 
 ## [Unreleased]
 
+### Added
+
+- New helpers in 0.1.1: `xhttp_is_retryable_status` and companions (see API docs),
+  verified with the current XPhage 0.1.1 compiler.
+- CI and release workflows now use the official
+  `xphage-lang/setup-xphage@v1` GitHub Action.
+- This release is published to Spore with an Ed25519 signature
+  (signed publish); consumers verify it before download.
+
+
 ## [0.1.0] - 2026-12-11
 
 The first release of `http`, an ergonomic HTTP/HTTPS client for the

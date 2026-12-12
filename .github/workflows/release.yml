@@ -18,7 +18,7 @@
 # (http-<version>.tar.gz, via git archive of the tag) plus
 # SHA256SUMS. The test job still runs the suite against the latest
 # official XPhage release (checksum-verified by
-# scripts/fetch-xphage.sh) before anything is published.
+# the setup-xphage action) before anything is published.
 name: Release
 
 on:
@@ -88,14 +88,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - name: Fetch the latest XPhage release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: sh scripts/fetch-xphage.sh x86_64-unknown-linux-gnu "$PWD/xphage-home"
+      - uses: xphage-lang/setup-xphage@v1
       - name: Run the package test suite
         env:
-          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
-          XPHAGE_BIN: ${{ github.workspace }}/xphage-home/bin/xphage
+          XPHAGE_BIN: xphage
         run: sh tests/run_tests.sh
 
   archive:

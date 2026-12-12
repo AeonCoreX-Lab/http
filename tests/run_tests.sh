@@ -41,7 +41,7 @@ fi
 }
 export XPHAGE_HOME
 L="$XPHAGE_HOME/library"
-STDLIB="$L/core/core.xh $L/string/string.xh $L/io/io.xh $L/collections/collections.xh $L/json/json.xh $L/net/net.xh $L/os/os.xh"
+STDLIB="$L/core/core.xh $L/string/string.xh $L/io/io.xh $L/collections/collections.xh $L/json/json.xh $L/task/task.xh $L/net/net.xh $L/os/os.xh"
 PKG="$ROOT/src/url.xh $ROOT/src/headers.xh $ROOT/src/status.xh $ROOT/src/lib.xh"
 
 TMP=$(mktemp -d)

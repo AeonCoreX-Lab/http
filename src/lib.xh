@@ -45,6 +45,7 @@
 ~link "core"
 ~link "io"
 ~link "string"
+~link "task"
 ~link "net"
 ~link "json"
 
@@ -161,4 +162,24 @@ pulse xhttp_post_json(url: str, json_body: str) -> Result<HttpResponse, IoError>
 // POST a stdlib Json value, serialised for you.
 pulse xhttp_post_json_value(url: str, value: ref Json) -> Result<HttpResponse, IoError> {
     return xhttp_post_json(url, json_stringify(value))
+}
+
+// True for statuses worth retrying: 408, 429 and 5xx.
+pulse xhttp_is_retryable_status(status: int) -> bool {
+    return status == 408 || status == 429 || status >= 500
+}
+
+// Retry-After seconds from a response, or fallback when the
+// header is absent or not a plain integer.
+pulse xhttp_retry_after_or(resp: HttpResponse, fallback: int) -> int {
+    probe xhttp_response_header(resp, "retry-after") {
+        diverge Option.Some(raw) -> {
+            probe str_parse_int(raw) {
+                diverge Result.Ok(n) -> { return n }
+                diverge Result.Err(e) -> { return fallback }
+            }
+        }
+        diverge Option.None -> { return fallback }
+    }
+    return fallback
 }

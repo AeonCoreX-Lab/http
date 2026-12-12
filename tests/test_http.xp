@@ -242,7 +242,9 @@ pulse main() -> int {
         }
     }
 
-    beam f"http tests: {c.passed} passed, {c.failed} failed"
+    check(c, "retryable 503", xhttp_is_retryable_status(503))
+    check(c, "not retryable 404", !xhttp_is_retryable_status(404))
+        beam f"http tests: {c.passed} passed, {c.failed} failed"
     if c.failed > 0 { return 1 }
     return 0
 }

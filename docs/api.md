@@ -84,3 +84,7 @@ Request headers are `Vec<str>` of `"Name: value"` lines. Do not add
 | `xhttp_status_text` | `(status: int) -> str` | Reason phrase; unknown codes return `"Status"`. |
 | `xhttp_response_is_success` | `(resp: HttpResponse) -> bool` | 2xx check on a response. |
 | `xhttp_ensure_success` | `(resp: HttpResponse) -> Result<HttpResponse, IoError>` | `Ok(resp)` on 2xx, else `Err` naming status + reason (body not carried). |
+
+## New in 0.1.1
+
+- `xhttp_is_retryable_status` — see the source comments in `src/lib.xh` for the exact signature and semantics. Requires XPhage 0.1.1.
