@@ -20,6 +20,8 @@ release ships with limitations worth stating plainly.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-12
+
 ### Added
 
 - New helpers in 0.1.1: `xhttp_is_retryable_status` and companions (see API docs),
